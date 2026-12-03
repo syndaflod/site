@@ -1,8 +1,6 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect } from "react";
-import { LastFmSection } from "./lastfm-section";
 import { TitleBanner } from "./title-banner";
 import { titleBanner } from "./title-banners";
 import { SectionHeading } from "./mark";
@@ -73,21 +71,12 @@ const copy = {
         href: "",
       },
       {
-        title: "IncluiMais",
-        subtitle: "Mapa de locais acessíveis para pessoas com deficiência ao redor da UNICID",
-        technologies: "JS",
-        date: "2026",
-        description:
-          "Permite pesquisar por nome ou categoria, filtrar recursos de acessibilidade e explorar os resultados em um mapa interativo.",
-        href: "https://github.com/syndaflod/IncluiMais",
-      },
-      {
         title: "site",
         subtitle: "site pessoal",
         technologies: "TS, Next.js",
         date: "2026",
         description:
-          "Desenvolvido com Next.js e TypeScript, reúne projetos, experiências e tecnologias, além de integrar dados musicais do Last.fm.",
+          "Desenvolvido com Next.js e TypeScript, reúne projetos, experiências e tecnologias.",
         href: "https://github.com/syndaflod/site",
       },
     ],
@@ -134,21 +123,12 @@ const copy = {
         href: "",
       },
       {
-        title: "IncluiMais",
-        subtitle: "interactive accessibility map · academic project",
-        technologies: "JavaScript · Leaflet · MapLibre GL JS · OpenStreetMap · Web Accessibility",
-        date: "2026",
-        description:
-          "helps people find nearby places and explore reported accessibility features around UNICID. search by name or category, filter by access needs, and explore locations on an interactive map.",
-        href: "https://github.com/syndaflod/IncluiMais",
-      },
-      {
         title: "Site",
         subtitle: "personal website",
         technologies: "TS, Next.js",
         date: "2026",
         description:
-          "Personal site built with Next.js featuring projects, experience, and stack details, a terminal-inspired visual, and a Last.fm integration.",
+          "Personal site built with Next.js featuring projects, experience, and stack details, with a terminal-inspired visual.",
         href: "https://github.com/syndaflod/site",
       },
     ],
@@ -170,16 +150,6 @@ const copy = {
   },
 } as const;
 
-// Pages linked under the title, each with a short hint shown on hover or focus.
-// The ones without an href are not built yet and show greyed out.
-const sitePages = [
-  { href: "/gallery", label: "gallery", hint: "fotos e músicas" },
-  { href: "/background", label: "background", hint: "plano de fundo" },
-  { label: "play", hint: "jogos" },
-  { label: "echo", hint: "música em outros ambientes" },
-  { label: "projects", hint: "projetos e experimentos" },
-] as const;
-
 export default function Home() {
   const language: keyof typeof copy = "pt-br";
   const text = copy[language];
@@ -192,32 +162,6 @@ export default function Home() {
     <main className="cli-root" id="top">
       <div className="cli-col">
         <TitleBanner art={titleBanner} label="Heitor Tureck de Oliveira" />
-
-        <nav className="site-pages" aria-label="pages">
-          <ul>
-            {sitePages.map((page) => (
-              <li key={page.label}>
-                {"href" in page ? (
-                  <Link href={page.href} aria-describedby={`site-page-hint-${page.label}`}>
-                    {page.label}
-                  </Link>
-                ) : (
-                  <span
-                    className="site-pages-soon"
-                    aria-disabled="true"
-                    aria-describedby={`site-page-hint-${page.label}`}
-                    tabIndex={0}
-                  >
-                    {page.label}
-                  </span>
-                )}
-                <span className="site-pages-hint" id={`site-page-hint-${page.label}`} role="tooltip">
-                  {page.hint}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </nav>
 
         <section className="cli-block" aria-label={text.about}>
           <SectionHeading>{text.about}</SectionHeading>
@@ -279,8 +223,6 @@ export default function Home() {
             ))}
           </ul>
         </section>
-
-        <LastFmSection language={language} />
 
         <footer className="cli-footer">
           <a href="#top" aria-label={text.backToTop}>
