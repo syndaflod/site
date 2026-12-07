@@ -8,6 +8,7 @@ import { formatBytes, todaySaoPaulo } from "@/lib/format";
 import { makeVariants, type ImageVariant } from "@/lib/image-variants";
 import { stripMetadata } from "@/lib/strip-metadata";
 import { randomName, storageName } from "@/lib/file-names";
+import { zipFiles } from "@/lib/zip-files";
 import { AddTrack } from "./add-track";
 import { discardUploads, signUploads } from "./actions";
 
@@ -16,17 +17,18 @@ type Item = {
   name: string;
   size: number;
   progress: number;
-  status: "waiting" | "uploading" | "done" | "error";
+  status: "waiting" | "zipping" | "uploading" | "done" | "error";
   error?: string;
   fileId?: string;
   note?: string;
 };
 
 // todayDate: every upload and song gets today's date (São Paulo) as its gallery date.
-type Options = { stripMetadata: boolean; randomName: boolean; todayDate: boolean };
+// zip: two or more files added together are uploaded as one .zip.
+type Options = { stripMetadata: boolean; randomName: boolean; todayDate: boolean; zip: boolean };
 
 const OPTIONS_KEY = "drop-options";
-const DEFAULT_OPTIONS: Options = { stripMetadata: true, randomName: false, todayDate: true };
+const DEFAULT_OPTIONS: Options = { stripMetadata: true, randomName: false, todayDate: true, zip: false };
 
 /* Upload options live outside React so addFiles (registered once on window) reads the
    current choice, and are remembered per browser. */
@@ -210,10 +212,62 @@ export function Dropzone() {
     [update],
   );
 
+  /** Strips and renames each file as uploadOne would, zips them, then uploads the zip. */
+  const uploadZip = useCallback(
+    async (files: File[], key: string, opts: Options) => {
+      const total = files.reduce((sum, file) => sum + file.size, 0);
+      if (total > MAX_FILE_BYTES) {
+        update(key, { status: "error", error: `maior que ${formatBytes(MAX_FILE_BYTES)}` });
+        return;
+      }
+      update(key, { status: "zipping" });
+      const prepared: File[] = [];
+      for (const original of files) {
+        let file = original;
+        if (opts.stripMetadata) {
+          file = (await stripMetadata(original).catch(() => ({ file: original }))).file;
+        }
+        if (opts.randomName) file = new File([file], randomName(original.name), { type: file.type });
+        prepared.push(file);
+      }
+      const zipped = await zipFiles(prepared, `arquivos-${todaySaoPaulo()}.zip`);
+      update(key, { size: zipped.size });
+      // Metadata was handled per file above; the zip itself has none to strip.
+      await uploadOne(zipped, key, { ...opts, stripMetadata: false });
+    },
+    [update, uploadOne],
+  );
+
   const addFiles = useCallback(
     (files: FileList | File[]) => {
       const list = Array.from(files);
       if (list.length === 0) return;
+
+      // The options in place when the files arrive apply to them, even if toggled mid-queue.
+      const opts = getOptions();
+      if (opts.zip && list.length > 1) {
+        const key = crypto.randomUUID();
+        setItems((current) => [
+          {
+            key,
+            name: `arquivos-${todaySaoPaulo()}.zip`,
+            size: list.reduce((sum, file) => sum + file.size, 0),
+            progress: 0,
+            status: "waiting",
+            note: `${list.length} arquivos`,
+          },
+          ...current,
+        ]);
+        queue.current = queue.current
+          .then(() => uploadZip(list, key, opts))
+          .catch((error: unknown) => {
+            update(key, {
+              status: "error",
+              error: error instanceof Error ? error.message : "erro desconhecido",
+            });
+          });
+        return;
+      }
 
       const added = list.map((file) => ({
         file,
@@ -227,8 +281,6 @@ export function Dropzone() {
       }));
 
       setItems((current) => [...added.map(({ item }) => item), ...current]);
-      // The options in place when the files arrive apply to them, even if toggled mid-queue.
-      const opts = getOptions();
       // One upload at a time keeps phones on weak connections from stalling every file.
       for (const { file, item } of added) {
         queue.current = queue.current
@@ -242,7 +294,7 @@ export function Dropzone() {
           });
       }
     },
-    [update, uploadOne],
+    [update, uploadOne, uploadZip],
   );
 
   // Accept drops and pastes anywhere on the page, not only on the box.
@@ -316,6 +368,14 @@ export function Dropzone() {
           />
           <span>data de hoje</span>
         </label>
+        <label className="drop-option" title="2+ arquivos viram um .zip">
+          <input
+            type="checkbox"
+            checked={options.zip}
+            onChange={(event) => setOption("zip", event.target.checked)}
+          />
+          <span>compactar em zip</span>
+        </label>
       </div>
 
       <button
@@ -352,6 +412,8 @@ export function Dropzone() {
                     item.error
                   ) : item.status === "waiting" ? (
                     "na fila"
+                  ) : item.status === "zipping" ? (
+                    "compactando"
                   ) : (
                     `${Math.round(item.progress * 100)}%`
                   )}
