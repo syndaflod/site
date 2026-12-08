@@ -870,6 +870,65 @@ html:has(.workspace)::-webkit-scrollbar {
   color: var(--cli-acc);
 }
 
+/* Select mode on /view: the bar over the grid, and a check box on each tile's corner. */
+.select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-block-end: 1rem;
+}
+
+.select-bar > .cli-dim {
+  margin-inline-end: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.select-bar-error {
+  flex-basis: 100%;
+  color: var(--status-danger);
+  text-align: end;
+}
+
+.file-grid > li {
+  position: relative;
+}
+
+.file-grid > li.is-selecting {
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-check {
+  position: absolute;
+  z-index: 1;
+  top: 0.4rem;
+  left: 0.4rem;
+  display: grid;
+  width: 1.4rem;
+  height: 1.4rem;
+  place-items: center;
+  border: 1px solid var(--cli-line);
+  background: color-mix(in srgb, var(--color-bg) 85%, transparent);
+  color: var(--color-bg);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.is-selected > .select-check {
+  border-color: var(--cli-acc);
+  background: var(--cli-acc);
+}
+
+.is-selected .file-thumb {
+  border-color: var(--cli-acc);
+}
+
+.is-selecting:not(.is-selected) .file-thumb img {
+  opacity: 0.7;
+}
+
 /* margin-block only: the column centers its children with margin-inline: auto. */
 .file-title {
   margin-block: 0;
@@ -883,6 +942,32 @@ html:has(.workspace)::-webkit-scrollbar {
 
 .file-preview {
   margin-block: 1.5rem;
+}
+
+/* Previous and next item: pinned to the sides of the screen, out of the column's way. */
+.media-nav a {
+  position: fixed;
+  z-index: 10;
+  top: 50%;
+  translate: 0 -50%;
+  padding: 0.6rem 0.85rem;
+  line-height: 1;
+}
+
+.media-nav-prev {
+  left: 1rem;
+}
+
+.media-nav-next {
+  right: 1rem;
+}
+
+@media (max-width: 720px) {
+  .media-nav a {
+    top: auto;
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+    translate: none;
+  }
 }
 
 /* Image view: title, image and buttons share one screen, so the page never scrolls.

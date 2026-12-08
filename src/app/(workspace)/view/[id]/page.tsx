@@ -2,7 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { createClient, requireOwner } from "@/lib/supabase/server";
 import { presignGet } from "@/lib/r2";
-import { fileKind, formatBytes, formatDate } from "@/lib/format";
+import { fileKind, formatBytes, formatDate, parseFilter } from "@/lib/format";
+import { mediaNeighbors } from "../media-list";
+import { MediaNav } from "../media-nav";
 import { deleteFile, randomizeName, setInGallery } from "../actions";
 import { signedUrls } from "@/lib/signed-urls";
 import { PreviewImage } from "./preview-image";
@@ -46,13 +48,20 @@ async function readTextPreview(url: string) {
   return { text: text.replace(/^﻿/, ""), truncated };
 }
 
-export default async function ViewFilePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function ViewFilePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tipo?: string | string[] }>;
+}) {
+  const [{ id }, { tipo }] = await Promise.all([params, searchParams]);
+  const filter = parseFilter(Array.isArray(tipo) ? tipo[0] : tipo);
   if (!UUID.test(id)) notFound();
 
   // The owner check and the lookup run together; RLS returns nothing to non-owners anyway.
   const supabase = await createClient();
-  const [, { data: file, error }, { data: shares, error: shareError }] = await Promise.all([
+  const [, { data: file, error }, { data: shares, error: shareError }, neighbors] = await Promise.all([
     requireOwner(`/view/${id}`),
     supabase
       .from("files")
@@ -68,6 +77,7 @@ export default async function ViewFilePage({ params }: { params: Promise<{ id: s
       .eq("file_id", id)
       .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
       .order("created_at", { ascending: false }),
+    mediaNeighbors(supabase, { kind: "file", id }, filter),
   ]);
   // A failed query (say, a column the database doesn't have yet) is an error, not a missing file.
   if (error) throw new Error(`erro ao carregar o arquivo: ${error.message}`);
@@ -165,6 +175,7 @@ export default async function ViewFilePage({ params }: { params: Promise<{ id: s
 
         <ShareLinks fileId={file.id} shares={(shares ?? []) as Share[]} />
       </div>
+      <MediaNav prev={neighbors.prev} next={neighbors.next} />
     </main>
   );
 }

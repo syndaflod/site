@@ -283,6 +283,39 @@ export async function deleteFile(id: string) {
   redirect("/view");
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Deletes the uploads and songs picked on the /view grid. Returns how many rows went. */
+export async function deleteItems(items: { kind: "file" | "track"; id: string }[]) {
+  const { supabase } = await requireOwner("/view");
+  const ids = (kind: "file" | "track") =>
+    [...new Set(items.filter((item) => item.kind === kind && UUID.test(item.id)).map((item) => item.id))];
+  const fileIds = ids("file");
+  const trackIds = ids("track");
+
+  let deleted = 0;
+  if (fileIds.length) {
+    // Same order as deleteFile: rows first, then the objects they pointed to.
+    const { data: files, error } = await supabase
+      .from("files")
+      .delete()
+      .in("id", fileIds)
+      .select("path, thumb_path, preview_path");
+    if (error) throw new Error(error.message);
+    deleted += files.length;
+    await deleteObjects(
+      files.flatMap((file) => [file.path, file.thumb_path, file.preview_path]).filter((path): path is string => Boolean(path)),
+    );
+  }
+  if (trackIds.length) {
+    const { data: tracks, error } = await supabase.from("tracks").delete().in("id", trackIds).select("id");
+    if (error) throw new Error(error.message);
+    deleted += tracks.length;
+  }
+  refresh();
+  return deleted;
+}
+
 // ---------------------------------------------------------------------------
 // Spotify songs: their own rows in the tracks table, shown in /gallery next to the photos
 // ---------------------------------------------------------------------------

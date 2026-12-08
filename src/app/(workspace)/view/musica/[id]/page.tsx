@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { createClient, requireOwner } from "@/lib/supabase/server";
-import { formatDate } from "@/lib/format";
+import { formatDate, parseFilter } from "@/lib/format";
+import { mediaNeighbors } from "../../media-list";
+import { MediaNav } from "../../media-nav";
 import { deleteTrack, setTrackInGallery } from "../../actions";
 import { GalleryDetails } from "../../gallery-details";
 import { TodayOption } from "../../today-option";
@@ -15,18 +17,26 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // A Spotify song added on /view: its player, the gallery switch, and the date and comment
 // the gallery shows under it, like an uploaded photo's page.
-export default async function ViewTrackPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function ViewTrackPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tipo?: string | string[] }>;
+}) {
+  const [{ id }, { tipo }] = await Promise.all([params, searchParams]);
+  const filter = parseFilter(Array.isArray(tipo) ? tipo[0] : tipo);
   if (!UUID.test(id)) notFound();
 
   const supabase = await createClient();
-  const [, { data: track, error }] = await Promise.all([
+  const [, { data: track, error }, neighbors] = await Promise.all([
     requireOwner(`/view/musica/${id}`),
     supabase
       .from("tracks")
       .select("id, spotify_id, name, artists, album, year, in_gallery, gallery_date, gallery_comment, created_at")
       .eq("id", id)
       .maybeSingle(),
+    mediaNeighbors(supabase, { kind: "track", id }, filter),
   ]);
   if (error) throw new Error(`erro ao carregar a música: ${error.message}`);
   if (!track) notFound();
@@ -70,6 +80,7 @@ export default async function ViewTrackPage({ params }: { params: Promise<{ id: 
           </form>
         </div>
       </div>
+      <MediaNav prev={neighbors.prev} next={neighbors.next} />
     </main>
   );
 }

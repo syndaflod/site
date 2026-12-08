@@ -3,6 +3,8 @@ import Link from "next/link";
 import { createClient, requireOwner } from "@/lib/supabase/server";
 import { signedUrls } from "@/lib/signed-urls";
 import { FILTERS, fileKind, formatBytes, parseFilter } from "@/lib/format";
+import { mediaHref, mediaList } from "./media-list";
+import { SelectableTile, SelectionProvider } from "./selection";
 
 export const metadata: Metadata = {
   title: "view",
@@ -32,11 +34,7 @@ function splitName(name: string) {
 const formatDay = (iso: string) =>
   new Date(iso).toLocaleDateString("pt-BR", { dateStyle: "short", timeZone: "America/Sao_Paulo" });
 
-export default async function ViewPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ tipo?: string | string[] }>;
-}) {
+export default async function ViewPage({ searchParams }: { searchParams: Promise<{ tipo?: string | string[] }> }) {
   const { tipo } = await searchParams;
   const filter = parseFilter(Array.isArray(tipo) ? tipo[0] : tipo);
 
@@ -55,26 +53,21 @@ export default async function ViewPage({
   ]);
   const error = fileError ?? trackError;
 
-  const files = filter === "music" ? [] : allFiles?.filter((file) => filter === "all" || fileKind(file.mime) === filter);
-  const tracks = filter === "all" || filter === "music" ? (allTracks ?? []) : [];
-  // Uploads and songs in one grid, newest first.
-  const items = [
-    ...(files ?? []).map((file) => ({ kind: "file" as const, file, created_at: file.created_at })),
-    ...tracks.map((track) => ({ kind: "track" as const, track, created_at: track.created_at })),
-  ].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+  // Uploads and songs in one grid, newest first; the file pages step through the same list.
+  const items = mediaList(allFiles ?? [], allTracks ?? [], filter);
+  const files = items.flatMap((item) => (item.kind === "file" ? [item.file] : []));
   const total = (allFiles?.length ?? 0) + (allTracks?.length ?? 0);
 
   // Tiles use the small copy. An image without one (an older upload) falls back to the
   // original; a video without a cover frame shows its type instead.
   const thumbPath = (file: { path: string; thumb_path: string | null; mime: string }) =>
     file.thumb_path ?? (fileKind(file.mime) === "image" ? file.path : null);
-  const thumbPaths = (files ?? []).flatMap((file) => thumbPath(file) ?? []);
+  const thumbPaths = files.flatMap((file) => thumbPath(file) ?? []);
   const thumbs = await signedUrls(thumbPaths);
 
   return (
     <main className="cli-root private-root">
       <div className="cli-col">
-
         {error && <p className="cli-dim">erro ao carregar: {error.message}</p>}
         {total > 0 && items.length === 0 && (
           <p className="cli-dim">
@@ -87,80 +80,84 @@ export default async function ViewPage({
           </p>
         )}
 
-        <ul className="file-grid">
-          {items.map((item) => {
-            if (item.kind === "track") {
-              const { track } = item;
-              const artists = (track.artists as string[]).join(", ");
-              return (
-                <li key={`track-${track.id}`}>
-                  <Link href={`/view/musica/${track.id}`} className="file-card" title={`${track.name} — ${artists}`}>
-                    <span className="file-thumb">
-                      {track.cover ? (
-                        // eslint-disable-next-line @next/next/no-img-element -- Spotify's CDN
-                        <img src={track.cover} alt="" loading="lazy" decoding="async" />
-                      ) : (
-                        <span className="file-thumb-type">
-                          <span className="file-thumb-ext">♪</span>
-                          <span className="file-thumb-kind">música</span>
+        {items.length > 0 && (
+          <SelectionProvider items={items.map(({ kind, id }) => ({ kind, id }))}>
+            <ul className="file-grid">
+              {items.map((item) => {
+                if (item.kind === "track") {
+                  const { track } = item;
+                  const artists = (track.artists as string[]).join(", ");
+                  return (
+                    <SelectableTile key={`track-${track.id}`} item={{ kind: "track", id: track.id }}>
+                      <Link href={mediaHref(item, filter)} className="file-card" title={`${track.name} — ${artists}`}>
+                        <span className="file-thumb">
+                          {track.cover ? (
+                            // eslint-disable-next-line @next/next/no-img-element -- Spotify's CDN
+                            <img src={track.cover} alt="" loading="lazy" decoding="async" />
+                          ) : (
+                            <span className="file-thumb-type">
+                              <span className="file-thumb-ext">♪</span>
+                              <span className="file-thumb-kind">música</span>
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
-                    <span className="file-card-name">
-                      <span className="file-card-stem">{track.name}</span>
-                    </span>
-                    <span className="file-card-meta">
-                      <span className="file-card-stem">♪ {artists}</span>
-                      {track.in_gallery && (
-                        <span className="file-card-gallery" title="na gallery">
-                          <span aria-hidden="true">✦</span>
-                          <span className="sr-only">na gallery</span>
+                        <span className="file-card-name">
+                          <span className="file-card-stem">{track.name}</span>
                         </span>
-                      )}
-                    </span>
-                  </Link>
-                </li>
-              );
-            }
-            const { file } = item;
-            const kind = fileKind(file.mime);
-            const coverPath = thumbPath(file);
-            const thumb = coverPath ? thumbs.get(coverPath) : undefined;
-            const { stem, ext } = splitName(file.name);
-            return (
-              <li key={file.id}>
-                <Link href={`/view/${file.id}`} className="file-card" title={file.name}>
-                  <span className="file-thumb">
-                    {thumb ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL
-                      <img src={thumb} alt="" loading="lazy" decoding="async" />
-                    ) : (
-                      <span className="file-thumb-type">
-                        <span className="file-thumb-ext">{ext || kindLabel[kind]}</span>
-                        <span className="file-thumb-kind">{kindName[kind]}</span>
+                        <span className="file-card-meta">
+                          <span className="file-card-stem">♪ {artists}</span>
+                          {track.in_gallery && (
+                            <span className="file-card-gallery" title="na gallery">
+                              <span aria-hidden="true">✦</span>
+                              <span className="sr-only">na gallery</span>
+                            </span>
+                          )}
+                        </span>
+                      </Link>
+                    </SelectableTile>
+                  );
+                }
+                const { file } = item;
+                const kind = fileKind(file.mime);
+                const coverPath = thumbPath(file);
+                const thumb = coverPath ? thumbs.get(coverPath) : undefined;
+                const { stem, ext } = splitName(file.name);
+                return (
+                  <SelectableTile key={file.id} item={{ kind: "file", id: file.id }}>
+                    <Link href={mediaHref(item, filter)} className="file-card" title={file.name}>
+                      <span className="file-thumb">
+                        {thumb ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- short-lived signed URL
+                          <img src={thumb} alt="" loading="lazy" decoding="async" />
+                        ) : (
+                          <span className="file-thumb-type">
+                            <span className="file-thumb-ext">{ext || kindLabel[kind]}</span>
+                            <span className="file-thumb-kind">{kindName[kind]}</span>
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </span>
-                  <span className="file-card-name">
-                    <span className="file-card-stem">{stem}</span>
-                    {ext && <span className="file-card-ext">.{ext}</span>}
-                  </span>
-                  <span className="file-card-meta">
-                    <span>
-                      {formatBytes(file.size)} · {formatDay(file.created_at)}
-                    </span>
-                    {file.in_gallery && (
-                      <span className="file-card-gallery" title="na gallery">
-                        <span aria-hidden="true">✦</span>
-                        <span className="sr-only">na gallery</span>
+                      <span className="file-card-name">
+                        <span className="file-card-stem">{stem}</span>
+                        {ext && <span className="file-card-ext">.{ext}</span>}
                       </span>
-                    )}
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+                      <span className="file-card-meta">
+                        <span>
+                          {formatBytes(file.size)} · {formatDay(file.created_at)}
+                        </span>
+                        {file.in_gallery && (
+                          <span className="file-card-gallery" title="na gallery">
+                            <span aria-hidden="true">✦</span>
+                            <span className="sr-only">na gallery</span>
+                          </span>
+                        )}
+                      </span>
+                    </Link>
+                  </SelectableTile>
+                );
+              })}
+            </ul>
+          </SelectionProvider>
+        )}
       </div>
     </main>
   );
