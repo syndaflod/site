@@ -62,13 +62,83 @@ export function presignPut(key: string, seconds = 15 * 60) {
   return presign(key, "PUT", seconds);
 }
 
-async function send(key: string, init: RequestInit & { headers?: Record<string, string> }) {
-  const response = await r2().aws.fetch(objectUrl(key), init);
+async function send(
+  key: string,
+  init: RequestInit & { headers?: Record<string, string> },
+  query: Record<string, string> = {},
+) {
+  const url = objectUrl(key);
+  for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+  const response = await r2().aws.fetch(url, init);
   // 404 on delete means it's already gone, which is what was asked for.
   if (!response.ok && !(init.method === "DELETE" && response.status === 404)) {
     throw new Error(`R2 ${init.method} ${key} falhou (${response.status})`);
   }
   return response;
+}
+
+function xmlTag(xml: string, name: string) {
+  return xml.match(new RegExp(`<${name}>([^<]*)</${name}>`))?.[1];
+}
+
+/** Starts a multipart upload. Headers set here are stored on the object, as a single PUT's are. */
+export async function createMultipart(key: string, headers: Record<string, string>) {
+  const response = await send(key, { method: "POST", headers }, { uploads: "" });
+  const uploadId = xmlTag(await response.text(), "UploadId");
+  if (!uploadId) throw new Error("R2 não abriu o upload");
+  return uploadId;
+}
+
+/** Presigned PUT for one part (numbered from 1) of a multipart upload. */
+export function presignPart(key: string, uploadId: string, partNumber: number, seconds: number) {
+  return presign(key, "PUT", seconds, { partNumber: String(partNumber), uploadId });
+}
+
+/**
+ * The parts R2 has received, read on the server so the browser never needs each part's ETag
+ * (which the bucket's CORS rules would have to expose).
+ */
+async function listParts(key: string, uploadId: string) {
+  const parts: { number: number; etag: string; size: number }[] = [];
+  let marker = "0";
+  for (;;) {
+    const response = await send(key, { method: "GET" }, { uploadId, "part-number-marker": marker });
+    const xml = await response.text();
+    for (const [, block] of xml.matchAll(/<Part>([\s\S]*?)<\/Part>/g)) {
+      parts.push({
+        number: Number(xmlTag(block, "PartNumber")),
+        etag: xmlTag(block, "ETag") ?? "",
+        size: Number(xmlTag(block, "Size")),
+      });
+    }
+    if (xmlTag(xml, "IsTruncated") !== "true") return parts;
+    marker = xmlTag(xml, "NextPartNumberMarker") ?? "";
+    if (!marker) return parts;
+  }
+}
+
+/** Joins the received parts into the object. Refuses (and aborts) uploads over maxBytes. */
+export async function completeMultipart(key: string, uploadId: string, expectedParts: number, maxBytes: number) {
+  const parts = (await listParts(key, uploadId)).sort((a, b) => a.number - b.number);
+  const total = parts.reduce((sum, part) => sum + part.size, 0);
+  if (total > maxBytes) {
+    await abortMultipart(key, uploadId);
+    throw new Error("arquivo grande demais");
+  }
+  if (parts.length !== expectedParts) throw new Error("faltam partes do arquivo");
+  // ETags come back from ListParts already XML-escaped, so they go back in as they are.
+  const body = `<CompleteMultipartUpload>${parts
+    .map((part) => `<Part><PartNumber>${part.number}</PartNumber><ETag>${part.etag}</ETag></Part>`)
+    .join("")}</CompleteMultipartUpload>`;
+  const response = await send(key, { method: "POST", body }, { uploadId });
+  // Like S3, R2 may answer 200 and put the error in the body.
+  const xml = await response.text();
+  if (xml.includes("<Error>")) throw new Error(`R2 não juntou as partes (${xmlTag(xml, "Code") ?? "erro"})`);
+}
+
+/** Drops a multipart upload and the parts already sent. */
+export async function abortMultipart(key: string, uploadId: string) {
+  await send(key, { method: "DELETE" }, { uploadId });
 }
 
 export async function deleteObjects(keys: string[]) {

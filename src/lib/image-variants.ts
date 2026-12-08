@@ -132,10 +132,25 @@ async function videoVariants(file: File): Promise<ImageVariants | null> {
 }
 
 /**
+ * One decode at a time, even when several files upload at once: a phone holding three decoded
+ * videos or 48 MP photos together runs out of memory and the tab crashes.
+ */
+let decoding: Promise<void> = Promise.resolve();
+
+/**
  * Smaller copies for an image, or cover stills for a video. Returns null for other files and
  * for ones this browser can't decode (e.g. HEIC in Chrome).
  */
-export async function makeVariants(file: File): Promise<ImageVariants | null> {
+export function makeVariants(file: File): Promise<ImageVariants | null> {
+  const run = decoding.then(() => decodeVariants(file));
+  decoding = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+async function decodeVariants(file: File): Promise<ImageVariants | null> {
   if (file.type.startsWith("image/")) return imageVariants(file);
   if (file.type.startsWith("video/")) return videoVariants(file);
   return null;

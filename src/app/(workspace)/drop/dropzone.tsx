@@ -3,14 +3,14 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createClient } from "@/lib/supabase/browser";
-import { MAX_FILE_BYTES } from "@/lib/storage-limits";
+import { MAX_FILE_BYTES, PART_BYTES } from "@/lib/storage-limits";
 import { formatBytes, todaySaoPaulo } from "@/lib/format";
 import { makeVariants, type ImageVariant } from "@/lib/image-variants";
 import { stripMetadata } from "@/lib/strip-metadata";
 import { randomName, storageName } from "@/lib/file-names";
 import { zipFiles } from "@/lib/zip-files";
 import { AddTrack } from "./add-track";
-import { discardUploads, signUploads } from "./actions";
+import { cancelMultipart, discardUploads, finishMultipart, signUploads, startMultipart } from "./actions";
 
 type Item = {
   key: string;
@@ -65,6 +65,15 @@ function subscribeOptions(listener: () => void) {
   };
 }
 
+/**
+ * Files uploading at once. On a computer, three keep the connection busy while a file is
+ * between steps (signing, saving the row). Phones take one: each file in flight holds its own
+ * buffers, and big files still go up in parallel parts.
+ */
+function parallelUploads() {
+  return window.matchMedia("(pointer: coarse)").matches ? 1 : 3;
+}
+
 // Stored objects never change (new uuid folder per upload), so browsers may keep them a year.
 const CACHE_SECONDS = 31536000;
 
@@ -90,10 +99,63 @@ function putWithProgress(url: string, file: Blob, onProgress: (ratio: number) =>
   });
 }
 
+// Parts of one file in flight at once, and tries per part before the file fails.
+const PARALLEL_PARTS = 4;
+const PART_TRIES = 3;
+
+/**
+ * Sends a big file to R2 in PART_BYTES pieces, PARALLEL_PARTS at a time. A part that fails is
+ * sent again on its own, so a dropped connection costs one part, not the whole file.
+ */
+async function putMultipart(file: File, folder: string, name: string, onProgress: (ratio: number) => void) {
+  const { uploadId, urls } = await startMultipart(folder, name, file.type, file.size);
+  const loaded = urls.map(() => 0);
+  const report = () => onProgress(loaded.reduce((sum, bytes) => sum + bytes, 0) / file.size);
+  let next = 0;
+  let failed = false;
+
+  const worker = async () => {
+    while (!failed && next < urls.length) {
+      const index = next++;
+      const part = file.slice(index * PART_BYTES, (index + 1) * PART_BYTES);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await putWithProgress(urls[index], part, (ratio) => {
+            loaded[index] = ratio * part.size;
+            report();
+          });
+          break;
+        } catch (error) {
+          loaded[index] = 0;
+          if (failed || attempt >= PART_TRIES) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+        }
+      }
+    }
+  };
+
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(PARALLEL_PARTS, urls.length) }, () =>
+        worker().catch((error: unknown) => {
+          failed = true;
+          throw error;
+        }),
+      ),
+    );
+    await finishMultipart(folder, name, uploadId, urls.length);
+  } catch (error) {
+    failed = true;
+    await cancelMultipart(folder, name, uploadId).catch(() => {});
+    throw error;
+  }
+}
+
 export function Dropzone() {
   const [items, setItems] = useState<Item[]>([]);
   const [dragging, setDragging] = useState(false);
-  const queue = useRef(Promise.resolve());
+  const pending = useRef<{ key: string; run: () => Promise<void> }[]>([]);
+  const active = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const options = useSyncExternalStore(subscribeOptions, getOptions, () => DEFAULT_OPTIONS);
 
@@ -170,8 +232,20 @@ export function Dropzone() {
       };
 
       try {
-        const [signed] = await signUploads(folder, [mainName]);
-        await putWithProgress(signed.url, file, (progress) => update(key, { progress }));
+        // Parts report progress many times a second; re-render only when the percent changes.
+        let shown = -1;
+        const onProgress = (progress: number) => {
+          const percent = Math.floor(progress * 100);
+          if (percent === shown) return;
+          shown = percent;
+          update(key, { progress });
+        };
+        if (file.size > PART_BYTES) {
+          await putMultipart(file, folder, mainName, onProgress);
+        } else {
+          const [signed] = await signUploads(folder, [mainName]);
+          await putWithProgress(signed.url, file, onProgress);
+        }
         uploaded.push(mainName);
 
         const variants = await variantsPromise;
@@ -238,6 +312,31 @@ export function Dropzone() {
     [update, uploadOne],
   );
 
+  /** Starts waiting uploads, oldest first, until parallelUploads() are running. */
+  const pump = useCallback(() => {
+    // Each worker takes the next waiting upload until none are left.
+    const worker = async () => {
+      while (pending.current.length > 0) {
+        const task = pending.current.shift()!;
+        try {
+          await task.run();
+        } catch (error) {
+          // A failure outside uploadOne's own handling must not stall the files behind it.
+          update(task.key, {
+            status: "error",
+            error: error instanceof Error ? error.message : "erro desconhecido",
+          });
+        }
+      }
+      active.current -= 1;
+    };
+    const limit = parallelUploads();
+    while (active.current < limit && pending.current.length > 0) {
+      active.current += 1;
+      void worker();
+    }
+  }, [update]);
+
   const addFiles = useCallback(
     (files: FileList | File[]) => {
       const list = Array.from(files);
@@ -258,14 +357,8 @@ export function Dropzone() {
           },
           ...current,
         ]);
-        queue.current = queue.current
-          .then(() => uploadZip(list, key, opts))
-          .catch((error: unknown) => {
-            update(key, {
-              status: "error",
-              error: error instanceof Error ? error.message : "erro desconhecido",
-            });
-          });
+        pending.current.push({ key, run: () => uploadZip(list, key, opts) });
+        pump();
         return;
       }
 
@@ -281,20 +374,12 @@ export function Dropzone() {
       }));
 
       setItems((current) => [...added.map(({ item }) => item), ...current]);
-      // One upload at a time keeps phones on weak connections from stalling every file.
       for (const { file, item } of added) {
-        queue.current = queue.current
-          .then(() => uploadOne(file, item.key, opts))
-          // A failure outside uploadOne's own handling must not stall the files behind it.
-          .catch((error: unknown) => {
-            update(item.key, {
-              status: "error",
-              error: error instanceof Error ? error.message : "erro desconhecido",
-            });
-          });
+        pending.current.push({ key: item.key, run: () => uploadOne(file, item.key, opts) });
       }
+      pump();
     },
-    [update, uploadOne, uploadZip],
+    [pump, uploadOne, uploadZip],
   );
 
   // Accept drops and pastes anywhere on the page, not only on the box.
