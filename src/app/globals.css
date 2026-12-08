@@ -885,6 +885,10 @@ html:has(.workspace)::-webkit-scrollbar {
   font-variant-numeric: tabular-nums;
 }
 
+.cover-error {
+  color: var(--status-danger);
+}
+
 .select-bar-error {
   flex-basis: 100%;
   color: var(--status-danger);
@@ -944,10 +948,14 @@ html:has(.workspace)::-webkit-scrollbar {
   margin-block: 1.5rem;
 }
 
-/* Previous and next item: pinned to the sides of the screen, out of the column's way. */
+.file-preview {
+  position: relative;
+}
+
+/* Previous and next item: just outside the media's own edges, halfway down. */
 .media-nav a {
-  position: fixed;
-  z-index: 10;
+  position: absolute;
+  z-index: 2;
   top: 50%;
   translate: 0 -50%;
   padding: 0.6rem 0.85rem;
@@ -955,19 +963,43 @@ html:has(.workspace)::-webkit-scrollbar {
 }
 
 .media-nav-prev {
-  left: 1rem;
+  right: calc(100% + 0.75rem);
 }
 
 .media-nav-next {
-  right: 1rem;
+  left: calc(100% + 0.75rem);
 }
 
-@media (max-width: 720px) {
-  .media-nav a {
-    top: auto;
-    bottom: calc(1rem + env(safe-area-inset-bottom));
-    translate: none;
+/* No room beside the media: the arrows sit over its edges instead. */
+@media (max-width: 56rem) {
+  .media-nav-prev {
+    right: auto;
+    left: 0.5rem;
   }
+
+  .media-nav-next {
+    right: 0.5rem;
+    left: auto;
+  }
+}
+
+/* Sized from the video's shape before it loads; the skeleton and the player share the box. */
+.preview-video {
+  position: relative;
+  max-width: 100%;
+  margin-inline: auto;
+}
+
+.preview-video > .preview-skeleton {
+  position: absolute;
+  inset: 0;
+}
+
+.file-preview .preview-video video {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-height: none;
 }
 
 /* Image view: title, image and buttons share one screen, so the page never scrolls.

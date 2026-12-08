@@ -4,7 +4,7 @@ import { refresh } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireOwner } from "@/lib/supabase/server";
 import { STORAGE_QUOTA_BYTES } from "@/lib/storage-limits";
-import { copyObject, deleteObjects, moveObject } from "@/lib/r2";
+import { copyObject, deleteObjects, moveObject, presignGet, presignPut } from "@/lib/r2";
 import { fileKind, todaySaoPaulo, type FileKind } from "@/lib/format";
 import { randomName, storageName } from "@/lib/file-names";
 import { getTrack, parseTrackId } from "@/lib/spotify";
@@ -284,6 +284,79 @@ export async function deleteFile(id: string) {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// ---------------------------------------------------------------------------
+// Video covers picked on the file's page: the browser grabs the frame, encodes the stills and
+// PUTs them to R2; these sign the upload and then point the row at the new stills.
+// ---------------------------------------------------------------------------
+
+type CoverExt = "webp" | "jpg";
+const COVER_KEY = /^_v\/(thumb|preview)-[a-z0-9]{1,16}\.(webp|jpg)$/;
+
+async function videoFolder(id: string) {
+  if (!UUID.test(id)) throw new Error("arquivo inválido");
+  const { supabase } = await requireOwner(`/view/${id}`);
+  const { data: file, error } = await supabase
+    .from("files")
+    .select("path, mime, thumb_path, preview_path")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!file || fileKind(file.mime) !== "video") throw new Error("vídeo não encontrado");
+  return { supabase, file, folder: file.path.split("/")[0] };
+}
+
+/** A fresh GET URL for the video itself: one the player already loaded may be cached without CORS headers. */
+export async function signCoverSource(id: string) {
+  const { file } = await videoFolder(id);
+  return presignGet(file.path, 10 * 60);
+}
+
+/**
+ * PUT URLs for a new thumb and preview. New names each time: the old stills are cached by
+ * browsers for a year under their own keys, so writing over them would keep showing the old frame.
+ */
+export async function signCover(id: string, thumbExt: CoverExt | null, previewExt: CoverExt | null) {
+  const { folder } = await videoFolder(id);
+  const stamp = Date.now().toString(36);
+  const sign = async (name: "thumb" | "preview", ext: CoverExt | null) => {
+    if (ext !== "webp" && ext !== "jpg") return null;
+    const key = `${folder}/_v/${name}-${stamp}.${ext}`;
+    return { key, url: await presignPut(key) };
+  };
+  return { thumb: await sign("thumb", thumbExt), preview: await sign("preview", previewExt) };
+}
+
+/** Points the row at the stills just uploaded, then removes the ones they replace. */
+export async function saveCover(
+  id: string,
+  thumbKey: string | null,
+  previewKey: string | null,
+  width: number,
+  height: number,
+) {
+  const { supabase, file, folder } = await videoFolder(id);
+  const check = (key: string | null) => {
+    if (key === null) return null;
+    if (!key.startsWith(`${folder}/`) || !COVER_KEY.test(key.slice(folder.length + 1))) throw new Error("capa inválida");
+    return key;
+  };
+  const thumb = check(thumbKey);
+  const preview = check(previewKey);
+  if (!thumb && !preview) throw new Error("capa vazia");
+  const size = (value: number) => (Number.isSafeInteger(value) && value > 0 && value < 100_000 ? value : null);
+
+  const { error } = await supabase
+    .from("files")
+    .update({ thumb_path: thumb, preview_path: preview, width: size(width), height: size(height) })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+  const old = [file.thumb_path, file.preview_path].filter(
+    (path): path is string => Boolean(path) && path !== thumb && path !== preview,
+  );
+  await deleteObjects(old).catch((cause) => console.error(`saveCover: old stills kept: ${cause}`));
+  refresh();
+}
 
 /** Deletes the uploads and songs picked on the /view grid. Returns how many rows went. */
 export async function deleteItems(items: { kind: "file" | "track"; id: string }[]) {

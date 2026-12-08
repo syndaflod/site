@@ -8,6 +8,8 @@ import { MediaNav } from "../media-nav";
 import { deleteFile, randomizeName, setInGallery } from "../actions";
 import { signedUrls } from "@/lib/signed-urls";
 import { PreviewImage } from "./preview-image";
+import { PreviewVideo } from "./preview-video";
+import { CoverButton } from "./cover-button";
 import { GalleryDetails } from "../gallery-details";
 import { TodayOption } from "../today-option";
 import { ActionButton } from "./action-button";
@@ -100,6 +102,7 @@ export default async function ViewFilePage({
   const src = views.get(viewPath);
   // "tamanho real" opens the original, not the resized preview.
   const fullSrc = views.get(file.path);
+  const nav = <MediaNav prev={neighbors.prev} next={neighbors.next} />;
   const textPreview = src && kind === "text" ? await readTextPreview(src) : null;
 
   return (
@@ -117,13 +120,14 @@ export default async function ViewFilePage({
           ) : kind === "image" ? (
             <PreviewImage src={src} alt={file.name} width={file.width} height={file.height} />
           ) : kind === "video" ? (
-            <video
+            <PreviewVideo
               src={src}
               poster={(posterPath && views.get(posterPath)) || undefined}
-              controls
-              playsInline
-              preload="metadata"
-            />
+              width={file.width}
+              height={file.height}
+            >
+              {nav}
+            </PreviewVideo>
           ) : kind === "audio" ? (
             <audio src={src} controls preload="metadata" />
           ) : kind === "pdf" ? (
@@ -142,6 +146,7 @@ export default async function ViewFilePage({
           ) : (
             <p className="cli-dim">sem prévia para esse tipo de arquivo.</p>
           )}
+          {!(kind === "video" && src) && nav}
         </div>
 
         {galleryable && file.in_gallery && (
@@ -156,6 +161,7 @@ export default async function ViewFilePage({
             {kind === "image" && fullSrc && (
               <a className="cli-button" href={fullSrc} target="_blank" rel="noopener noreferrer">tamanho real</a>
             )}
+            {kind === "video" && src && <CoverButton id={file.id} />}
           </div>
           {galleryable && (
             <form action={setInGallery.bind(null, file.id, !file.in_gallery)} className="action-group">
@@ -175,7 +181,6 @@ export default async function ViewFilePage({
 
         <ShareLinks fileId={file.id} shares={(shares ?? []) as Share[]} />
       </div>
-      <MediaNav prev={neighbors.prev} next={neighbors.next} />
     </main>
   );
 }

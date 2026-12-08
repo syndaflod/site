@@ -95,18 +95,83 @@ function once(element: HTMLMediaElement, event: string, signal: AbortSignal) {
   });
 }
 
+/** True while the element has no decoded picture to draw: the canvas comes out fully transparent. */
+function isBlank(video: HTMLVideoElement) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 8;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return false;
+  context.drawImage(video, 0, 0, 8, 8);
+  const { data } = context.getImageData(0, 0, 8, 8);
+  for (let i = 3; i < data.length; i += 4) if (data[i] !== 0) return false;
+  return true;
+}
+
+/** Plays until the next frame is shown (or a short wait passes), then pauses on it. */
+async function nextFrame(video: HTMLVideoElement) {
+  const shown = new Promise<void>((resolve) => {
+    setTimeout(resolve, 1000);
+    if ("requestVideoFrameCallback" in video) video.requestVideoFrameCallback(() => resolve());
+  });
+  await video.play().catch(() => {});
+  await shown;
+  video.pause();
+}
+
 /**
  * A still from early in the video (1 second in, or a tenth of the way through a shorter one:
  * the very first frame is often black). Null when this browser can't play the file, like
- * HEVC in some browsers.
+ * HEVC in some browsers, or never hands over a decoded frame.
+ *
+ * "seeked" can fire before the frame is decoded (large phone videos with a hardware decoder),
+ * and drawing then gives an empty picture. So the element sits in the page, almost invisible,
+ * where it gets decoded frames, and the still is only taken once one draws.
  */
 async function videoVariants(file: File): Promise<ImageVariants | null> {
   const url = URL.createObjectURL(file);
+  try {
+    return await captureVideo(url, (duration) => (Number.isFinite(duration) ? Math.min(1, duration / 10) : 0), file.size);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Cover stills from the frame at `time` of a stored video, for the "capa" button on its page.
+ * The bucket's CORS rules must allow GET from this site, or the canvas can't be read.
+ */
+export function coverFromVideo(src: string, time: number) {
+  const run = decoding.then(() => captureVideo(src, (duration) => Math.min(time, duration || time), Infinity, true));
+  decoding = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
+}
+
+async function captureVideo(
+  url: string,
+  pickTime: (duration: number) => number,
+  maxBytes: number,
+  remote = false,
+): Promise<ImageVariants | null> {
   const video = document.createElement("video");
   const signal = AbortSignal.timeout(VIDEO_TIMEOUT_MS);
+  if (remote) video.crossOrigin = "anonymous";
   video.muted = true;
   video.playsInline = true;
   video.preload = "auto";
+  video.setAttribute("aria-hidden", "true");
+  Object.assign(video.style, {
+    position: "fixed",
+    top: "0",
+    left: "0",
+    width: "2px",
+    height: "2px",
+    opacity: "0.01",
+    pointerEvents: "none",
+  });
+  document.body.append(video);
   try {
     const loaded = once(video, "loadeddata", signal);
     video.src = url;
@@ -119,15 +184,20 @@ async function videoVariants(file: File): Promise<ImageVariants | null> {
     if (!width || !height) return null;
 
     const seeked = once(video, "seeked", signal);
-    video.currentTime = Number.isFinite(video.duration) ? Math.min(1, video.duration / 10) : 0;
+    video.currentTime = pickTime(video.duration);
     await seeked;
-    return await variants(video, width, height, file.size);
+    for (let tries = 0; isBlank(video); tries++) {
+      if (tries === 5 || signal.aborted) return null;
+      await nextFrame(video);
+    }
+    return await variants(video, width, height, maxBytes);
   } catch {
     return null;
   } finally {
+    video.pause();
     video.removeAttribute("src");
     video.load();
-    URL.revokeObjectURL(url);
+    video.remove();
   }
 }
 

@@ -61,6 +61,7 @@ export default async function ViewTrackPage({
             height={352}
             allow="autoplay; clipboard-write; encrypted-media"
           />
+          <MediaNav prev={neighbors.prev} next={neighbors.next} />
         </div>
 
         {track.in_gallery && (
@@ -80,7 +81,6 @@ export default async function ViewTrackPage({
           </form>
         </div>
       </div>
-      <MediaNav prev={neighbors.prev} next={neighbors.next} />
     </main>
   );
 }
